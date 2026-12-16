@@ -1,4 +1,4 @@
-package nobrain
+package loopy
 
 import (
 	"bytes"
@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 type Item = provider.Item

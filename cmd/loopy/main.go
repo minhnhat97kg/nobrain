@@ -1,9 +1,10 @@
-// Command nobrain is a standalone CLI for the loop agent harness.
+// Command loopy is a standalone CLI for the loop agent harness.
 package main
 
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,12 +15,12 @@ import (
 	"strings"
 	"syscall"
 
-	"nobrain"
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 func main() {
-	fs := flag.NewFlagSet("nobrain", flag.ExitOnError)
+	fs := flag.NewFlagSet("loopy", flag.ExitOnError)
 	prompt := fs.String("p", "", "task; without it the task is read from stdin")
 	cont := fs.Bool("c", false, "continue the latest session of this directory")
 	interactive := fs.Bool("i", false, "interactive: read messages from stdin until EOF")
@@ -27,8 +28,20 @@ func main() {
 	effort := fs.String("effort", "", "reasoning effort: none|low|medium|high")
 	maxTurns := fs.Int("max-turns", 0, "stop after N turns")
 	maxCost := fs.Float64("max-cost", 0, "stop after USD")
+	listModels := fs.Bool("models", false, "list the provider's models and exit")
 	if err := fs.Parse(os.Args[1:]); err != nil || fs.NArg() > 0 {
 		os.Exit(2)
+	}
+	if *listModels {
+		cfg, err := loopy.LoadConfig(loopy.RuntimeConfigPath())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "loopy:", err)
+			os.Exit(1)
+		}
+		if *model != "" {
+			cfg.Model = *model
+		}
+		os.Exit(printModels(cfg.Resolve()))
 	}
 	wd, _ := os.Getwd()
 	task := *prompt
@@ -38,26 +51,26 @@ func main() {
 		b, _ := io.ReadAll(os.Stdin)
 		task = strings.TrimSpace(string(b))
 	}
-	// With no task and a terminal on stdin, `nobrain` starts the TUI directly.
+	// With no task and a terminal on stdin, `loopy` starts the TUI directly.
 	if !*interactive && task == "" && stdinTTY {
 		*interactive = true
 	}
 	if !*interactive && task == "" && !*cont {
-		fmt.Fprintln(os.Stderr, "nobrain: no task; use -p PROMPT or pipe it on stdin")
+		fmt.Fprintln(os.Stderr, "loopy: no task; use -p PROMPT or pipe it on stdin")
 		os.Exit(2)
 	}
-	s, cfg, p, err := openRun(runOpts{cont: *cont, wd: wd, model: *model, effort: *effort, maxTurns: *maxTurns, maxCost: *maxCost})
+	s, cfg, p, err := openRun(runOpts{cont: *cont, wd: wd, model: *model, effort: *effort, maxTurns: *maxTurns, maxCost: *maxCost, allowNoKey: *interactive})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nobrain:", err)
+		fmt.Fprintln(os.Stderr, "loopy:", err)
 		os.Exit(1)
 	}
 	defer s.Close()
 	if *interactive {
 		os.Exit(runInteractive(s, cfg, p, *cont, *prompt))
 	}
-	a, err := nobrain.NewAgent(s, cfg, p, task, *cont)
+	a, err := loopy.NewAgent(s, cfg, p, task, *cont)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "nobrain:", err)
+		fmt.Fprintln(os.Stderr, "loopy:", err)
 		os.Exit(1)
 	}
 	a.Out = os.Stderr
@@ -67,7 +80,7 @@ func main() {
 	res := a.Run(ctx)
 	fmt.Fprintln(os.Stdout, res.Summary)
 	if res.Status != "done" {
-		fmt.Fprintln(os.Stderr, "nobrain: ended with", res.Status)
+		fmt.Fprintln(os.Stderr, "loopy: ended with", res.Status)
 		os.Exit(1)
 	}
 }
@@ -79,31 +92,33 @@ type runOpts struct {
 	effort   string
 	maxTurns int
 	maxCost  float64
+	// allowNoKey starts without an API key (interactive: /login can add one).
+	allowNoKey bool
 }
 
 // openRun picks the session dir (new, the latest of wd, or $FREEHAND_SESSION
 // with -c), loads the config, builds the provider and locks the session.
-func openRun(o runOpts) (*nobrain.Session, nobrain.Config, provider.Provider, error) {
-	root := nobrain.SessionsDir()
+func openRun(o runOpts) (*loopy.Session, loopy.Config, provider.Provider, error) {
+	root := loopy.SessionsDir()
 	dir := ""
 	if o.cont {
 		dir = os.Getenv("FREEHAND_SESSION")
 	}
 	if o.cont && dir == "" {
 		var err error
-		if dir, err = nobrain.LatestSession(root, o.wd); err != nil {
-			return nil, nobrain.Config{}, nil, err
+		if dir, err = loopy.LatestSession(root, o.wd); err != nil {
+			return nil, loopy.Config{}, nil, err
 		}
 	} else if dir == "" {
-		dir = filepath.Join(root, nobrain.NewSessionID())
+		dir = filepath.Join(root, loopy.NewSessionID())
 	}
-	paths := []string{nobrain.RuntimeConfigPath()}
+	paths := []string{loopy.RuntimeConfigPath()}
 	if o.cont {
 		paths = append(paths, filepath.Join(dir, "config.json"))
 	}
-	cfg, err := nobrain.LoadConfig(paths...)
+	cfg, err := loopy.LoadConfig(paths...)
 	if err != nil {
-		return nil, nobrain.Config{}, nil, err
+		return nil, loopy.Config{}, nil, err
 	}
 	if !o.cont {
 		cfg.Workdir = o.wd
@@ -121,24 +136,30 @@ func openRun(o runOpts) (*nobrain.Session, nobrain.Config, provider.Provider, er
 		cfg.MaxCostUSD = &o.maxCost
 	}
 	cfg = cfg.Resolve()
-	p, err := nobrain.NewProvider(cfg)
+	p, err := loopy.NewProvider(cfg)
+	if errors.Is(err, loopy.ErrNoKey) && o.allowNoKey {
+		p, err = missingKey{err}, nil
+	}
 	if err != nil {
-		return nil, nobrain.Config{}, nil, err
+		return nil, loopy.Config{}, nil, err
 	}
 	if !o.cont {
 		if _, err := os.Stat(filepath.Join(dir, "transcript.json")); err == nil {
-			return nil, nobrain.Config{}, nil, fmt.Errorf("session %s exists; use -c to continue it", dir)
+			return nil, loopy.Config{}, nil, fmt.Errorf("session %s exists; use -c to continue it", dir)
 		}
 	}
-	s, err := nobrain.OpenSession(dir)
+	s, err := loopy.OpenSession(dir)
 	if err != nil {
-		return nil, nobrain.Config{}, nil, err
+		return nil, loopy.Config{}, nil, err
 	}
 	return s, cfg, p, nil
 }
 
 const help = `/new, /clear  start a new session
 /model [M]    show or switch the model
+/models [F]   list the provider's models (F filters)
+/login [P]    save an API key (P: anthropic | openai-chat)
+/logout [P]   remove a saved API key
 /effort [E]   show or set reasoning effort (none|low|medium|high)
 /think [on|off]  show or hide the model's reasoning
 /compact      summarise the earlier conversation to free context
@@ -150,7 +171,7 @@ Tab completes commands, @file paths and model names; Up/Down recall history.`
 
 // runInteractive runs one Agent per message until stdin ends. Ctrl-C cancels
 // the current run only; while idle it is ignored.
-func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider, resume bool, first string) int {
+func runInteractive(s *loopy.Session, cfg loopy.Config, p provider.Provider, resume bool, first string) int {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt)
 	defer signal.Stop(sigs)
@@ -177,6 +198,8 @@ func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider,
 		stream = newStreamer(cfg.Workdir, shownImages)
 		logw, prompt = &colorLog{w: os.Stderr, stream: stream}, cPurple+cBold+"› "+cReset
 	}
+	mc := &modelCache{}
+	mc.reset(p)
 	var ed *lineEditor
 	if isTTY(os.Stdin) && isTTY(os.Stderr) {
 		ed = newLineEditor(in, os.Stderr, cfg.Workdir, func() []string {
@@ -186,13 +209,16 @@ func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider,
 					ms = append(ms, m)
 				}
 			}
-			return ms
+			return append(ms, mc.cached()...)
 		})
 		meta := cfg.Model
 		if cfg.Effort != "" {
 			meta += " · effort " + cfg.Effort
 		}
-		fmt.Fprintf(os.Stderr, "%s%s%s %s· %s · / for commands%s\n", cBold, "nobrain", cReset, cDim, meta, cReset)
+		fmt.Fprintf(os.Stderr, "%s%s%s %s· %s · / for commands%s\n", cBold, "loopy", cReset, cDim, meta, cReset)
+		if _, ok := p.(missingKey); ok {
+			fmt.Fprintf(os.Stderr, "%snot logged in to %s · /login to add an API key%s\n", cDim, cfg.ProviderName(), cReset)
+		}
 	}
 	sessionDir := s.Dir
 	msg := first
@@ -211,7 +237,7 @@ func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider,
 				return 0
 			}
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "nobrain:", err)
+				fmt.Fprintln(os.Stderr, "loopy:", err)
 				return 1
 			}
 			msg = strings.TrimSpace(line)
@@ -221,7 +247,7 @@ func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider,
 			if msg == "/quit" || msg == "/exit" {
 				return 0
 			}
-			if handled := nobrainCommand(msg, &s, &cfg, &p, &resume, &showThink, stream); handled {
+			if handled := loopyCommand(msg, &s, &cfg, &p, &resume, &showThink, stream, ed, mc); handled {
 				if s.Dir != sessionDir {
 					sessionDir = s.Dir
 					shownImages = map[string]bool{}
@@ -238,9 +264,14 @@ func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider,
 			showTextImages(os.Stderr, msg, cfg.Workdir, shownImages)
 		}
 		drainSigs()
-		a, err := nobrain.NewAgent(s, cfg, p, msg, resume)
+		if mk, ok := p.(missingKey); ok {
+			fmt.Fprintln(os.Stderr, "loopy:", mk.err)
+			msg = ""
+			continue
+		}
+		a, err := loopy.NewAgent(s, cfg, p, msg, resume)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "nobrain:", err)
+			fmt.Fprintln(os.Stderr, "loopy:", err)
 			return 1
 		}
 		resume, msg = true, ""
@@ -276,14 +307,14 @@ func runInteractive(s *nobrain.Session, cfg nobrain.Config, p provider.Provider,
 			fmt.Fprintln(os.Stdout, res.Summary)
 		}
 		if res.Status != "done" {
-			fmt.Fprintln(logw, "nobrain: ended with", res.Status)
+			fmt.Fprintln(logw, "loopy: ended with", res.Status)
 		}
 		printTurnMeta(before, after)
 		processTranscriptImages(s.Dir, cfg.Workdir, shownImages, true)
 	}
 }
 
-func printTurnMeta(before, after nobrain.Meta) {
+func printTurnMeta(before, after loopy.Meta) {
 	if !isTTY(os.Stderr) {
 		return
 	}
@@ -311,16 +342,22 @@ func printTurnMeta(before, after nobrain.Meta) {
 	fmt.Fprintf(os.Stderr, "%s  %s%s\n", cDim, strings.Join(parts, " · "), cReset)
 }
 
-func nobrainCommand(msg string, s **nobrain.Session, cfg *nobrain.Config, p *provider.Provider, resume *bool, showThink *bool, stream *streamer) bool {
+func loopyCommand(msg string, s **loopy.Session, cfg *loopy.Config, p *provider.Provider, resume *bool, showThink *bool, stream *streamer, ed *lineEditor, mc *modelCache) bool {
 	name, arg, _ := strings.Cut(msg, " ")
 	arg = strings.TrimSpace(arg)
 	switch name {
 	case "/help":
 		fmt.Fprintln(os.Stderr, help)
+	case "/login":
+		loginCommand(ed, arg, cfg, p, mc)
+	case "/logout":
+		logoutCommand(arg, cfg, p, mc)
+	case "/models":
+		modelsCommand(arg, *cfg, mc)
 	case "/new", "/clear":
-		ns, err := nobrain.OpenSession(filepath.Join(nobrain.SessionsDir(), nobrain.NewSessionID()))
+		ns, err := loopy.OpenSession(filepath.Join(loopy.SessionsDir(), loopy.NewSessionID()))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "nobrain:", err)
+			fmt.Fprintln(os.Stderr, "loopy:", err)
 			return true
 		}
 		(*s).Close()
@@ -334,10 +371,13 @@ func nobrainCommand(msg string, s **nobrain.Session, cfg *nobrain.Config, p *pro
 		c := *cfg
 		c.Model = arg
 		c = c.Resolve()
-		np, err := nobrain.NewProvider(c)
+		np, err := loopy.NewProvider(c)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "model:", err)
 			break
+		}
+		if c.ProviderName() != cfg.ProviderName() || c.BaseURL != cfg.BaseURL {
+			mc.reset(np)
 		}
 		*cfg, *p = c, np
 		_ = (*s).SaveConfig(c)
@@ -395,7 +435,7 @@ func nobrainCommand(msg string, s **nobrain.Session, cfg *nobrain.Config, p *pro
 			fmt.Fprintln(os.Stderr, "compact: nothing to compact")
 			break
 		}
-		a, err := nobrain.NewAgent(*s, *cfg, *p, "", true)
+		a, err := loopy.NewAgent(*s, *cfg, *p, "", true)
 		if err == nil {
 			a.Out = os.Stderr
 			err = a.Compact(context.Background())

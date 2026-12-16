@@ -1,4 +1,4 @@
-package nobrain
+package loopy
 
 import (
 	"encoding/json"
@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 // Trace appends to log/calltrace.jsonl each request body exactly as sent and

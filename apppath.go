@@ -1,14 +1,14 @@
-package nobrain
+package loopy
 
 import (
 	"os"
 	"path/filepath"
 )
 
-// ConfigDir is the nobrain config directory: $NOBRAIN_CONFIG_DIR, else $XDG_CONFIG_HOME/nobrain,
-// else ~/.config/nobrain.
+// ConfigDir is the loopy config directory: $LOOPY_CONFIG_DIR, else $XDG_CONFIG_HOME/loopy,
+// else ~/.config/loopy.
 func ConfigDir() string {
-	if dir := os.Getenv("NOBRAIN_CONFIG_DIR"); dir != "" {
+	if dir := os.Getenv("LOOPY_CONFIG_DIR"); dir != "" {
 		return dir
 	}
 	base := os.Getenv("XDG_CONFIG_HOME")
@@ -16,7 +16,7 @@ func ConfigDir() string {
 		h, _ := os.UserHomeDir()
 		base = filepath.Join(h, ".config")
 	}
-	return filepath.Join(base, "nobrain")
+	return filepath.Join(base, "loopy")
 }
 
 // SessionsDir is where sessions live: <config>/sessions.

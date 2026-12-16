@@ -1,13 +1,14 @@
-package nobrain
+package loopy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 // Compaction: when the context passes threshold (or window - reserve) the older
@@ -101,23 +102,56 @@ func (c Config) Resolve() Config {
 	return c
 }
 
-// NewProvider builds the model client; a missing key is a plain error.
-func NewProvider(c Config) (provider.Provider, error) {
-	switch c.providerName() {
-	case "anthropic":
-		key := firstNonEmpty(firstNonEmpty(c.APIKey, os.Getenv("ANTHROPIC_API_KEY")), SavedKey("anthropic"))
-		if key == "" {
-			return nil, fmt.Errorf("no API key: /login, or set ANTHROPIC_API_KEY or api_key in the runtime config")
-		}
-		return provider.Anthropic{Key: key, BaseURL: c.BaseURL}, nil
-	case "openai-chat":
-		key := firstNonEmpty(firstNonEmpty(c.APIKey, os.Getenv("OPENAI_API_KEY")), SavedKey("openai-chat"))
-		if key == "" {
-			return nil, fmt.Errorf("no API key: /login, or set OPENAI_API_KEY or api_key in the runtime config")
-		}
-		return provider.OpenAIChat{Key: key, BaseURL: c.BaseURL}, nil
+// ErrNoKey is wrapped by NewProvider when no API key is configured.
+var ErrNoKey = errors.New("no API key")
+
+// ProviderInfo describes a provider /login can save a key for.
+type ProviderInfo struct {
+	Name, Env, Desc string
+}
+
+// Providers are the providers loopy can talk to.
+var Providers = []ProviderInfo{
+	{"anthropic", "ANTHROPIC_API_KEY", "Claude models"},
+	{"openai-chat", "OPENAI_API_KEY", "OpenAI, or any compatible server via base_url"},
+}
+
+// ProviderByName finds a provider by name; "openai" is accepted for openai-chat.
+func ProviderByName(name string) (ProviderInfo, bool) {
+	if name == "openai" {
+		name = "openai-chat"
 	}
-	return nil, fmt.Errorf("unknown provider %q (anthropic | openai-chat)", c.Provider)
+	for _, p := range Providers {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return ProviderInfo{}, false
+}
+
+// ClientFor builds the client of a provider with an explicit key.
+func ClientFor(name, key, baseURL string) (provider.Provider, error) {
+	switch name {
+	case "anthropic":
+		return provider.Anthropic{Key: key, BaseURL: baseURL}, nil
+	case "openai-chat":
+		return provider.OpenAIChat{Key: key, BaseURL: baseURL}, nil
+	}
+	return nil, fmt.Errorf("unknown provider %q (anthropic | openai-chat)", name)
+}
+
+// NewProvider builds the model client; a missing key wraps ErrNoKey.
+func NewProvider(c Config) (provider.Provider, error) {
+	name := c.providerName()
+	info, ok := ProviderByName(name)
+	if !ok {
+		return nil, fmt.Errorf("unknown provider %q (anthropic | openai-chat)", c.Provider)
+	}
+	key := firstNonEmpty(firstNonEmpty(c.APIKey, os.Getenv(info.Env)), SavedKey(name))
+	if key == "" {
+		return nil, fmt.Errorf("%w for %s: /login, or set %s or api_key in the runtime config", ErrNoKey, name, info.Env)
+	}
+	return ClientFor(name, key, c.BaseURL)
 }
 
 func firstNonEmpty(a, b string) string {

@@ -264,7 +264,7 @@ func processTranscriptImages(dir, workdir string, shown map[string]bool, show bo
 			if err != nil {
 				continue
 			}
-			f, err := os.CreateTemp("", "nobrain-img-*")
+			f, err := os.CreateTemp("", "loopy-img-*")
 			if err != nil {
 				continue
 			}

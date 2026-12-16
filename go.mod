@@ -1,4 +1,4 @@
-module nobrain
+module github.com/minhnhat97kg/loopy
 
 go 1.26.0
 

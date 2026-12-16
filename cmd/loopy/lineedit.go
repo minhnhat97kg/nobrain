@@ -14,6 +14,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+
+	"github.com/minhnhat97kg/loopy"
 )
 
 // A small raw-mode line editor for the interactive loop: history, cursor
@@ -65,6 +67,9 @@ type commandInfo struct {
 var slashCommands = []commandInfo{
 	{"/help", "show commands", false},
 	{"/model", "show or switch model", true},
+	{"/models", "list the provider's models", false},
+	{"/login", "save an API key", true},
+	{"/logout", "remove a saved API key", true},
 	{"/effort", "set reasoning effort", true},
 	{"/think", "show or hide reasoning", true},
 	{"/new", "start a new session", false},
@@ -437,6 +442,12 @@ func (e *lineEditor) complete(line string) []candidate {
 			out = append(out, candidate{insert: "/model " + m, label: m, desc: "model"})
 		}
 		sort.SliceStable(out, func(i, j int) bool { return out[i].label < out[j].label })
+	case "/login", "/logout":
+		for _, p := range loopy.Providers {
+			if strings.HasPrefix(p.Name, prefix) {
+				out = append(out, candidate{insert: cmd + " " + p.Name, label: p.Name, desc: p.Desc})
+			}
+		}
 	case "/effort":
 		for _, level := range []string{"none", "low", "medium", "high"} {
 			if strings.HasPrefix(level, prefix) {

@@ -81,7 +81,7 @@ func styleLine(l string) string {
 	if strings.HasPrefix(l, "[harness]") {
 		return cYellow + l + cReset
 	}
-	if strings.HasPrefix(l, "nobrain:") {
+	if strings.HasPrefix(l, "loopy:") {
 		return cRed + l + cReset
 	}
 	return l

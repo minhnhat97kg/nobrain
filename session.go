@@ -1,4 +1,4 @@
-package nobrain
+package loopy
 
 import (
 	"crypto/sha256"

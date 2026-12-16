@@ -1,7 +1,7 @@
-// Package nobrain is a standalone agent runtime, extracted from tagent's loop and
+// Package loopy is a standalone agent runtime, extracted from tagent's loop and
 // ported from microsoft/FreeHand (MIT): one ReAct loop, one bash tool, and a
 // transcript the model may edit to manage its own context.
-package nobrain
+package loopy
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 //go:embed prompt.md

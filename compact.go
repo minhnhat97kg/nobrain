@@ -1,4 +1,4 @@
-package nobrain
+package loopy
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 const summarySystem = "You summarize the working context of a coding agent so it can continue the task. Keep: the task, decisions and why, files touched, commands that mattered with their results, errors still open, and what remains. Drop chatter and verbose output. Plain text, no tool calls."

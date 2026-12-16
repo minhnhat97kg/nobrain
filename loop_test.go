@@ -1,4 +1,4 @@
-package nobrain
+package loopy
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"nobrain/provider"
+	"github.com/minhnhat97kg/loopy/provider"
 )
 
 // fake answers each call from a script; step gets the request and the call number.
