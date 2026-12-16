@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/minhnhat97kg/loopy/provider"
@@ -36,7 +37,7 @@ type Pricing struct {
 }
 
 type Config struct {
-	Provider                   string                     `json:"provider"` // anthropic | openai-chat; empty: by model name
+	Provider                   string                     `json:"provider"` // anthropic | openai-chat | a name in providers; empty: by model name
 	Model                      string                     `json:"model"`
 	APIKey                     string                     `json:"api_key,omitempty"` // never written to a session dir
 	BaseURL                    string                     `json:"base_url,omitempty"`
@@ -55,6 +56,7 @@ type Config struct {
 	ProgressUpdates            int                        `json:"progress_updates"` // remind every N turns; 0 = off
 	Pricing                    *Pricing                   `json:"pricing,omitempty"`
 	ModelOverrides             map[string]json.RawMessage `json:"model_overrides,omitempty"` // "provider/model" -> partial config
+	Providers                  map[string]ProviderInfo    `json:"providers,omitempty"`       // custom providers by name
 }
 
 func DefaultConfig() Config {
@@ -105,23 +107,64 @@ func (c Config) Resolve() Config {
 // ErrNoKey is wrapped by NewProvider when no API key is configured.
 var ErrNoKey = errors.New("no API key")
 
-// ProviderInfo describes a provider /login can save a key for.
+// ProviderInfo describes a provider: a built-in one, or a custom endpoint
+// (an OpenAI-compatible server such as splash, llama.cpp, vLLM or Ollama).
 type ProviderInfo struct {
-	Name, Env, Desc string
+	Name    string `json:"-"`
+	Type    string `json:"type,omitempty"`     // anthropic | openai-chat (default)
+	BaseURL string `json:"base_url,omitempty"` // empty: the type's public endpoint
+	Env     string `json:"env,omitempty"`      // env var holding the key
+	KeyFile string `json:"key_file,omitempty"` // file holding the key (~ expanded)
+	Desc    string `json:"desc,omitempty"`
 }
 
-// Providers are the providers loopy can talk to.
+// Custom reports whether the provider is user-defined (it may need no key).
+func (p ProviderInfo) Custom() bool { return p.Name != "anthropic" && p.Name != "openai-chat" }
+
+// Providers are the built-in providers.
 var Providers = []ProviderInfo{
-	{"anthropic", "ANTHROPIC_API_KEY", "Claude models"},
-	{"openai-chat", "OPENAI_API_KEY", "OpenAI, or any compatible server via base_url"},
+	{Name: "anthropic", Type: "anthropic", Env: "ANTHROPIC_API_KEY", Desc: "Claude models"},
+	{Name: "openai-chat", Type: "openai-chat", Env: "OPENAI_API_KEY", Desc: "OpenAI"},
 }
 
-// ProviderByName finds a provider by name; "openai" is accepted for openai-chat.
-func ProviderByName(name string) (ProviderInfo, bool) {
+// AllProviders lists the built-in providers, then the custom ones from the
+// config and from providers.json (written by /login), sorted by name.
+func (c Config) AllProviders() []ProviderInfo {
+	out := append([]ProviderInfo(nil), Providers...)
+	custom := SavedProviders()
+	for name, p := range c.Providers {
+		custom[name] = p
+	}
+	var names []string
+	for name := range custom {
+		if name != "anthropic" && name != "openai-chat" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, normalize(name, custom[name]))
+	}
+	return out
+}
+
+func normalize(name string, p ProviderInfo) ProviderInfo {
+	p.Name = name
+	if p.Type == "" || p.Type == "openai" {
+		p.Type = "openai-chat"
+	}
+	if p.Desc == "" {
+		p.Desc = p.BaseURL
+	}
+	return p
+}
+
+// LookupProvider finds a provider by name; "openai" is accepted for openai-chat.
+func (c Config) LookupProvider(name string) (ProviderInfo, bool) {
 	if name == "openai" {
 		name = "openai-chat"
 	}
-	for _, p := range Providers {
+	for _, p := range c.AllProviders() {
 		if p.Name == name {
 			return p, true
 		}
@@ -129,29 +172,68 @@ func ProviderByName(name string) (ProviderInfo, bool) {
 	return ProviderInfo{}, false
 }
 
-// ClientFor builds the client of a provider with an explicit key.
-func ClientFor(name, key, baseURL string) (provider.Provider, error) {
-	switch name {
+// ProviderByName finds a built-in or saved provider by name.
+func ProviderByName(name string) (ProviderInfo, bool) { return Config{}.LookupProvider(name) }
+
+// ClientFor builds the client of a provider type with an explicit key.
+func ClientFor(typ, key, baseURL string) (provider.Provider, error) {
+	switch typ {
 	case "anthropic":
 		return provider.Anthropic{Key: key, BaseURL: baseURL}, nil
-	case "openai-chat":
+	case "openai-chat", "openai", "":
 		return provider.OpenAIChat{Key: key, BaseURL: baseURL}, nil
 	}
-	return nil, fmt.Errorf("unknown provider %q (anthropic | openai-chat)", name)
+	return nil, fmt.Errorf("unknown provider type %q (anthropic | openai-chat)", typ)
+}
+
+// Client builds the provider's client; base overrides its base URL when set.
+func (p ProviderInfo) Client(key, base string) (provider.Provider, error) {
+	return ClientFor(p.Type, key, firstNonEmpty(base, p.BaseURL))
+}
+
+// KeyFor is the key for provider p: api_key, its env var, its key_file, then keys.json.
+func (c Config) KeyFor(p ProviderInfo) string {
+	key := c.APIKey
+	if key == "" && p.Env != "" {
+		key = os.Getenv(p.Env)
+	}
+	if key == "" && p.KeyFile != "" {
+		path := p.KeyFile
+		if rest, ok := strings.CutPrefix(path, "~/"); ok {
+			home, _ := os.UserHomeDir()
+			path = filepath.Join(home, rest)
+		}
+		if b, err := os.ReadFile(path); err == nil {
+			key = strings.TrimSpace(string(b))
+		}
+	}
+	return firstNonEmpty(key, SavedKey(p.Name))
 }
 
 // NewProvider builds the model client; a missing key wraps ErrNoKey.
+// Custom providers may run without a key (local servers often need none).
 func NewProvider(c Config) (provider.Provider, error) {
 	name := c.providerName()
-	info, ok := ProviderByName(name)
+	info, ok := c.LookupProvider(name)
 	if !ok {
-		return nil, fmt.Errorf("unknown provider %q (anthropic | openai-chat)", c.Provider)
+		return nil, fmt.Errorf("unknown provider %q: /login to add it, or define it under providers in runtime.json", name)
 	}
-	key := firstNonEmpty(firstNonEmpty(c.APIKey, os.Getenv(info.Env)), SavedKey(name))
-	if key == "" {
+	key := c.KeyFor(info)
+	if key == "" && !info.Custom() {
 		return nil, fmt.Errorf("%w for %s: /login, or set %s or api_key in the runtime config", ErrNoKey, name, info.Env)
 	}
-	return ClientFor(name, key, c.BaseURL)
+	return info.Client(key, c.BaseURL)
+}
+
+// SplitModel splits "provider/model" when provider is a known provider;
+// otherwise the whole string is the model (model ids may contain slashes).
+func (c Config) SplitModel(s string) (prov, model string) {
+	if p, m, ok := strings.Cut(s, "/"); ok && m != "" {
+		if info, ok := c.LookupProvider(p); ok {
+			return info.Name, m
+		}
+	}
+	return "", s
 }
 
 func firstNonEmpty(a, b string) string {
@@ -161,7 +243,7 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ProviderName is the provider the config talks to: anthropic or openai-chat.
+// ProviderName is the provider the config talks to.
 func (c Config) ProviderName() string { return c.providerName() }
 
 // keysPath holds API keys saved by /login, by provider; readable by the user only.
@@ -186,13 +268,46 @@ func SaveKey(provider, key string) error {
 	} else {
 		keys[provider] = key
 	}
-	b, _ := json.MarshalIndent(keys, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(keysPath()), 0o700); err != nil {
+	return writeJSON(keysPath(), keys, 0o600)
+}
+
+// providersPath holds custom providers added by /login (no secrets).
+func providersPath() string { return filepath.Join(ConfigDir(), "providers.json") }
+
+// SavedProviders are the custom providers added by /login.
+func SavedProviders() map[string]ProviderInfo {
+	ps := map[string]ProviderInfo{}
+	if b, err := os.ReadFile(providersPath()); err == nil {
+		_ = json.Unmarshal(b, &ps)
+	}
+	return ps
+}
+
+// SaveProvider stores a custom provider.
+func SaveProvider(p ProviderInfo) error {
+	ps := SavedProviders()
+	ps[p.Name] = p
+	return writeJSON(providersPath(), ps, 0o644)
+}
+
+// RemoveProvider forgets a custom provider added by /login.
+func RemoveProvider(name string) error {
+	ps := SavedProviders()
+	if _, ok := ps[name]; !ok {
+		return nil
+	}
+	delete(ps, name)
+	return writeJSON(providersPath(), ps, 0o644)
+}
+
+func writeJSON(path string, v any, mode os.FileMode) error {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := keysPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), mode); err != nil {
 		return err
 	}
-	return os.Rename(tmp, keysPath())
+	return os.Rename(tmp, path)
 }

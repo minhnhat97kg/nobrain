@@ -24,7 +24,9 @@ func main() {
 	prompt := fs.String("p", "", "task; without it the task is read from stdin")
 	cont := fs.Bool("c", false, "continue the latest session of this directory")
 	interactive := fs.Bool("i", false, "interactive: read messages from stdin until EOF")
-	model := fs.String("model", "", "model name")
+	model := fs.String("model", "", "model name, or PROVIDER/MODEL")
+	prov := fs.String("provider", "", "provider: anthropic, openai-chat or a custom one")
+	baseURL := fs.String("base-url", "", "API base URL, e.g. http://localhost:8000/v1 (an OpenAI-compatible server)")
 	effort := fs.String("effort", "", "reasoning effort: none|low|medium|high")
 	maxTurns := fs.Int("max-turns", 0, "stop after N turns")
 	maxCost := fs.Float64("max-cost", 0, "stop after USD")
@@ -38,9 +40,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "loopy:", err)
 			os.Exit(1)
 		}
-		if *model != "" {
-			cfg.Model = *model
-		}
+		applyModel(&cfg, *prov, *model, *baseURL)
 		os.Exit(printModels(cfg.Resolve()))
 	}
 	wd, _ := os.Getwd()
@@ -59,7 +59,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "loopy: no task; use -p PROMPT or pipe it on stdin")
 		os.Exit(2)
 	}
-	s, cfg, p, err := openRun(runOpts{cont: *cont, wd: wd, model: *model, effort: *effort, maxTurns: *maxTurns, maxCost: *maxCost, allowNoKey: *interactive})
+	s, cfg, p, err := openRun(runOpts{cont: *cont, wd: wd, model: *model, provider: *prov, baseURL: *baseURL, effort: *effort, maxTurns: *maxTurns, maxCost: *maxCost, allowNoKey: *interactive})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "loopy:", err)
 		os.Exit(1)
@@ -85,10 +85,38 @@ func main() {
 	}
 }
 
+// applyModel applies -provider, -model (PROVIDER/MODEL too) and -base-url.
+func applyModel(cfg *loopy.Config, prov, model, baseURL string) {
+	if model != "" {
+		if p, m := cfg.SplitModel(model); p != "" {
+			prov, model = firstSet(prov, p), m
+		}
+		cfg.Model = model
+	}
+	if prov != "" {
+		if prov != cfg.ProviderName() {
+			cfg.BaseURL = ""
+		}
+		cfg.Provider = prov
+	}
+	if baseURL != "" {
+		cfg.BaseURL = baseURL
+	}
+}
+
+func firstSet(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 type runOpts struct {
 	cont     bool
 	wd       string
 	model    string
+	provider string
+	baseURL  string
 	effort   string
 	maxTurns int
 	maxCost  float64
@@ -123,9 +151,7 @@ func openRun(o runOpts) (*loopy.Session, loopy.Config, provider.Provider, error)
 	if !o.cont {
 		cfg.Workdir = o.wd
 	}
-	if o.model != "" {
-		cfg.Model = o.model
-	}
+	applyModel(&cfg, o.provider, o.model, o.baseURL)
 	if o.effort != "" {
 		cfg.Effort = o.effort
 	}
@@ -349,7 +375,7 @@ func loopyCommand(msg string, s **loopy.Session, cfg *loopy.Config, p *provider.
 	case "/help":
 		fmt.Fprintln(os.Stderr, help)
 	case "/login":
-		loginCommand(ed, arg, cfg, p, mc)
+		loginCommand(ed, arg, *s, cfg, p, mc)
 	case "/logout":
 		logoutCommand(arg, cfg, p, mc)
 	case "/models":
@@ -369,6 +395,12 @@ func loopyCommand(msg string, s **loopy.Session, cfg *loopy.Config, p *provider.
 			break
 		}
 		c := *cfg
+		if prov, m := c.SplitModel(arg); prov != "" {
+			if prov != c.ProviderName() {
+				c.BaseURL = "" // the new provider's own endpoint
+			}
+			c.Provider, arg = prov, m
+		}
 		c.Model = arg
 		c = c.Resolve()
 		np, err := loopy.NewProvider(c)
@@ -381,7 +413,7 @@ func loopyCommand(msg string, s **loopy.Session, cfg *loopy.Config, p *provider.
 		}
 		*cfg, *p = c, np
 		_ = (*s).SaveConfig(c)
-		fmt.Fprintln(os.Stderr, "model:", c.Model)
+		fmt.Fprintf(os.Stderr, "model: %s · %s\n", c.Model, c.ProviderName())
 	case "/effort":
 		if arg == "" {
 			if cfg.Effort == "" {

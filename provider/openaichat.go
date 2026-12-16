@@ -77,7 +77,7 @@ func (o OpenAIChat) Call(ctx context.Context, r Request) (*Response, error) {
 	var text, reasoning strings.Builder
 	calls := map[int]*Part{}
 	args := map[int]*strings.Builder{}
-	err = post(ctx, strings.TrimRight(base, "/")+"/chat/completions", map[string]string{"authorization": "Bearer " + o.Key}, body, r.OnBody, func(data string) error {
+	err = post(ctx, strings.TrimRight(base, "/")+"/chat/completions", o.auth(), body, r.OnBody, func(data string) error {
 		if data == "[DONE]" {
 			return nil
 		}
@@ -164,4 +164,12 @@ func (o OpenAIChat) Call(ctx context.Context, r Request) (*Response, error) {
 		}
 	}
 	return out, nil
+}
+
+// auth is the Authorization header; none without a key (local servers).
+func (o OpenAIChat) auth() map[string]string {
+	if o.Key == "" {
+		return map[string]string{}
+	}
+	return map[string]string{"authorization": "Bearer " + o.Key}
 }

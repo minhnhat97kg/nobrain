@@ -56,3 +56,17 @@ func TestListModelsUnsupported(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestOpenAIChatNoKeyNoAuthHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := r.Header.Get("authorization"); h != "" {
+			t.Errorf("authorization = %q, want none", h)
+		}
+		w.Write([]byte(`{"data":[{"id":"local"}]}`))
+	}))
+	defer srv.Close()
+	ms, err := ListModels(context.Background(), OpenAIChat{BaseURL: srv.URL})
+	if err != nil || len(ms) != 1 || ms[0] != "local" {
+		t.Fatalf("models = %v, %v", ms, err)
+	}
+}

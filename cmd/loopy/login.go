@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,53 +148,94 @@ func (e *lineEditor) readSecret(prompt string) (string, error) {
 	}
 }
 
-// pickProvider resolves the /login argument, or asks for one from a list.
-func pickProvider(ed *lineEditor, arg string) (loopy.ProviderInfo, error) {
+// pickProvider resolves the /login argument, or asks for one from a list;
+// the last entry adds a custom OpenAI-compatible endpoint.
+func pickProvider(ed *lineEditor, arg string, cfg loopy.Config) (loopy.ProviderInfo, error) {
 	if arg != "" {
-		if info, ok := loopy.ProviderByName(arg); ok {
+		if info, ok := cfg.LookupProvider(arg); ok {
 			return info, nil
 		}
-		return loopy.ProviderInfo{}, fmt.Errorf("unknown provider %q (anthropic | openai-chat)", arg)
+		return askCustom(ed, arg)
 	}
-	for i, p := range loopy.Providers {
+	all := cfg.AllProviders()
+	for i, p := range all {
 		saved := ""
 		if loopy.SavedKey(p.Name) != "" {
 			saved = cDim + "  · key saved" + cReset
 		}
 		fmt.Fprintf(os.Stderr, "  %s%d%s  %-12s %s%s%s%s\n", cPurple+cBold, i+1, cReset, p.Name, cDim, p.Desc, cReset, saved)
 	}
-	ans, err := ed.ask(fmt.Sprintf("provider [1-%d]: ", len(loopy.Providers)))
+	fmt.Fprintf(os.Stderr, "  %s%d%s  %-12s %s%s%s\n", cPurple+cBold, len(all)+1, cReset, "custom…", cDim, "OpenAI-compatible server by base URL (splash, llama.cpp, vLLM, Ollama)", cReset)
+	ans, err := ed.ask(fmt.Sprintf("provider [1-%d]: ", len(all)+1))
+	if err != nil || ans == "" {
+		return loopy.ProviderInfo{}, errCancelled
+	}
+	if n, err := strconv.Atoi(ans); err == nil && n >= 1 && n <= len(all)+1 {
+		if n == len(all)+1 {
+			return askCustom(ed, "")
+		}
+		return all[n-1], nil
+	}
+	if info, ok := cfg.LookupProvider(ans); ok {
+		return info, nil
+	}
+	return askCustom(ed, ans)
+}
+
+// askCustom asks for a new custom provider: name, base URL and API type.
+func askCustom(ed *lineEditor, name string) (loopy.ProviderInfo, error) {
+	var err error
+	if name == "" {
+		if name, err = ed.ask("name (e.g. splash): "); err != nil || name == "" {
+			return loopy.ProviderInfo{}, errCancelled
+		}
+	}
+	if strings.ContainsAny(name, "/ ") {
+		return loopy.ProviderInfo{}, fmt.Errorf("provider name %q must not contain / or spaces", name)
+	}
+	fmt.Fprintf(os.Stderr, "%snew provider %s%s\n", cDim, name, cReset)
+	base, err := ed.ask("base URL (e.g. http://localhost:8000/v1): ")
+	if err != nil || base == "" {
+		return loopy.ProviderInfo{}, errCancelled
+	}
+	if !strings.Contains(base, "://") {
+		base = "http://" + base
+	}
+	typ, err := ed.ask("API [openai-chat | anthropic] (Enter: openai-chat): ")
 	if err != nil {
 		return loopy.ProviderInfo{}, errCancelled
 	}
-	if n, err := strconv.Atoi(ans); err == nil && n >= 1 && n <= len(loopy.Providers) {
-		return loopy.Providers[n-1], nil
+	switch typ {
+	case "", "openai", "openai-chat":
+		typ = "openai-chat"
+	case "anthropic":
+	default:
+		return loopy.ProviderInfo{}, fmt.Errorf("unknown API %q", typ)
 	}
-	if info, ok := loopy.ProviderByName(ans); ok {
-		return info, nil
-	}
-	if ans == "" {
-		return loopy.ProviderInfo{}, errCancelled
-	}
-	return loopy.ProviderInfo{}, fmt.Errorf("unknown provider %q", ans)
+	return loopy.ProviderInfo{Name: name, Type: typ, BaseURL: strings.TrimRight(base, "/"), Desc: base}, nil
 }
 
-// loginCommand handles /login [provider]: pick a provider, read the key
-// hidden, check it against the provider's model list and save it.
-func loginCommand(ed *lineEditor, arg string, cfg *loopy.Config, p *provider.Provider, mc *modelCache) {
+// loginCommand handles /login [provider]: pick a provider (or add a custom
+// endpoint), read the key hidden, check it against the model list, save it,
+// and offer to switch to the provider.
+func loginCommand(ed *lineEditor, arg string, s *loopy.Session, cfg *loopy.Config, p *provider.Provider, mc *modelCache) {
 	if ed == nil {
 		fmt.Fprintln(os.Stderr, "login: needs a terminal; set ANTHROPIC_API_KEY / OPENAI_API_KEY instead")
 		return
 	}
-	info, err := pickProvider(ed, arg)
+	info, err := pickProvider(ed, arg, *cfg)
 	if err != nil {
 		if err != errCancelled {
 			fmt.Fprintln(os.Stderr, "login:", err)
 		}
 		return
 	}
-	key, err := ed.readSecret(fmt.Sprintf("%s API key: ", info.Name))
-	if err != nil || key == "" {
+	prompt := fmt.Sprintf("%s API key: ", info.Name)
+	if info.Custom() {
+		prompt = fmt.Sprintf("%s API key (Enter: none): ", info.Name)
+	}
+	key, err := ed.readSecret(prompt)
+	if err != nil || (key == "" && !info.Custom()) {
 		fmt.Fprintln(os.Stderr, "login: cancelled")
 		return
 	}
@@ -202,12 +244,16 @@ func loginCommand(ed *lineEditor, arg string, cfg *loopy.Config, p *provider.Pro
 	if cfg.ProviderName() == info.Name {
 		base = cfg.BaseURL
 	}
-	client, err := loopy.ClientFor(info.Name, key, base)
+	check := key
+	if check == "" {
+		check = cfg.KeyFor(info) // env or key_file of the provider
+	}
+	client, err := info.Client(check, base)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "login:", err)
 		return
 	}
-	fmt.Fprint(os.Stderr, cDim+"checking key…"+cReset)
+	fmt.Fprint(os.Stderr, cDim+"checking…"+cReset)
 	ctx, cancel := context.WithTimeout(context.Background(), modelsTimeout)
 	models, verr := provider.ListModels(ctx, client)
 	cancel()
@@ -217,46 +263,79 @@ func loginCommand(ed *lineEditor, arg string, cfg *loopy.Config, p *provider.Pro
 		fmt.Fprintf(os.Stderr, "login: %s rejected the key (%d); not saved\n", info.Name, pe.Status)
 		return
 	}
+	if info.Custom() {
+		if _, inCfg := cfg.Providers[info.Name]; !inCfg {
+			if err := loopy.SaveProvider(info); err != nil {
+				fmt.Fprintln(os.Stderr, "login:", err)
+				return
+			}
+		}
+	}
 	if err := loopy.SaveKey(info.Name, key); err != nil {
 		fmt.Fprintln(os.Stderr, "login:", err)
 		return
 	}
+	what := "key saved for " + info.Name
+	if key == "" && check != "" {
+		what = info.Name + " saved (key from env / key_file)"
+	} else if key == "" {
+		what = info.Name + " saved (no key)"
+	}
 	if verr != nil {
-		fmt.Fprintf(os.Stderr, "login: key saved for %s (could not check it: %v)\n", info.Name, verr)
+		fmt.Fprintf(os.Stderr, "login: %s (could not check it: %v)\n", what, verr)
 	} else {
-		fmt.Fprintf(os.Stderr, "login: key saved for %s · %d models available\n", info.Name, len(models))
+		fmt.Fprintf(os.Stderr, "login: %s · %d models available\n", what, len(models))
 	}
-	if os.Getenv(info.Env) != "" {
+	if info.Env != "" && os.Getenv(info.Env) != "" {
 		fmt.Fprintf(os.Stderr, "login: note: $%s is set and is used instead of the saved key\n", info.Env)
-	}
-	if cfg.ProviderName() != info.Name {
-		fmt.Fprintf(os.Stderr, "login: current model %s uses %s; switch with /model\n", cfg.Model, cfg.ProviderName())
-		return
 	}
 	if cfg.APIKey != "" {
 		fmt.Fprintln(os.Stderr, "login: note: api_key in runtime.json is used instead of the saved key")
 	}
-	np, err := loopy.NewProvider(*cfg)
+	c := *cfg
+	if c.ProviderName() != info.Name {
+		ans, err := ed.ask(fmt.Sprintf("switch from %s to %s? [Y/n] ", c.ProviderName(), info.Name))
+		if err != nil || (ans != "" && !strings.HasPrefix(strings.ToLower(ans), "y")) {
+			fmt.Fprintf(os.Stderr, "login: still on %s · /model %s/NAME to switch later\n", c.ProviderName(), info.Name)
+			return
+		}
+		c.Provider = info.Name
+		if info.Custom() {
+			c.BaseURL = "" // the provider's own base_url applies
+		}
+		if len(models) > 0 && !slices.Contains(models, c.Model) {
+			c.Model = models[0]
+		}
+		c = c.Resolve()
+	}
+	np, err := loopy.NewProvider(c)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "login:", err)
 		return
 	}
-	*p = np
+	switched := c.Provider != cfg.Provider || c.Model != cfg.Model
+	*cfg, *p = c, np
 	mc.reset(np)
+	if switched {
+		_ = s.SaveConfig(c)
+		fmt.Fprintf(os.Stderr, "model: %s · %s\n", c.Model, c.ProviderName())
+	}
 }
 
-// logoutCommand handles /logout [provider]: forget the saved key.
+// logoutCommand handles /logout [provider]: forget the saved key, and the
+// provider itself when it is a custom one added by /login.
 func logoutCommand(arg string, cfg *loopy.Config, p *provider.Provider, mc *modelCache) {
 	name := arg
 	if name == "" {
 		name = cfg.ProviderName()
 	}
-	info, ok := loopy.ProviderByName(name)
+	info, ok := cfg.LookupProvider(name)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "logout: unknown provider %q\n", name)
 		return
 	}
-	if loopy.SavedKey(info.Name) == "" {
+	_, saved := loopy.SavedProviders()[info.Name]
+	if loopy.SavedKey(info.Name) == "" && !saved {
 		fmt.Fprintf(os.Stderr, "logout: no saved key for %s\n", info.Name)
 		return
 	}
@@ -264,7 +343,15 @@ func logoutCommand(arg string, cfg *loopy.Config, p *provider.Provider, mc *mode
 		fmt.Fprintln(os.Stderr, "logout:", err)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "logout: removed the saved key for %s\n", info.Name)
+	if saved {
+		if err := loopy.RemoveProvider(info.Name); err != nil {
+			fmt.Fprintln(os.Stderr, "logout:", err)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "logout: removed provider %s and its key\n", info.Name)
+	} else {
+		fmt.Fprintf(os.Stderr, "logout: removed the saved key for %s\n", info.Name)
+	}
 	if cfg.ProviderName() == info.Name {
 		np, err := loopy.NewProvider(*cfg)
 		if err != nil {

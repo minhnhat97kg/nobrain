@@ -99,7 +99,7 @@ func (o OpenAIChat) Models(ctx context.Context) ([]string, error) {
 		base = "https://api.openai.com/v1"
 	}
 	var pg modelPage
-	if err := getJSON(ctx, strings.TrimRight(base, "/")+"/models", map[string]string{"authorization": "Bearer " + o.Key}, &pg); err != nil {
+	if err := getJSON(ctx, strings.TrimRight(base, "/")+"/models", o.auth(), &pg); err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(pg.Data))

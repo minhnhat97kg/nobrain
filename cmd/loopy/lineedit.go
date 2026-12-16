@@ -443,7 +443,7 @@ func (e *lineEditor) complete(line string) []candidate {
 		}
 		sort.SliceStable(out, func(i, j int) bool { return out[i].label < out[j].label })
 	case "/login", "/logout":
-		for _, p := range loopy.Providers {
+		for _, p := range (loopy.Config{}).AllProviders() {
 			if strings.HasPrefix(p.Name, prefix) {
 				out = append(out, candidate{insert: cmd + " " + p.Name, label: p.Name, desc: p.Desc})
 			}
