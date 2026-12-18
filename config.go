@@ -42,7 +42,7 @@ type Config struct {
 	APIKey                     string                     `json:"api_key,omitempty"` // never written to a session dir
 	BaseURL                    string                     `json:"base_url,omitempty"`
 	MaxTokens                  int                        `json:"max_tokens"`
-	Effort                     string                     `json:"effort,omitempty"` // reasoning effort; openai-chat only
+	Effort                     string                     `json:"effort,omitempty"` // reasoning effort; "" is the model's default
 	BashTimeoutS               int                        `json:"bash_timeout_s"`
 	ToolOutputMaxChars         int                        `json:"tool_output_max_chars"`
 	MaxTurns                   int                        `json:"max_turns"`

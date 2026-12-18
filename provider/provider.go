@@ -42,7 +42,7 @@ type Usage struct{ Input, Cached, Output int } // Input includes Cached
 type Request struct {
 	Model, System string
 	MaxTokens     int
-	Effort        string // reasoning effort (none, low, medium, high); "" leaves the model's default
+	Effort        string // reasoning effort, a level the model knows; "" leaves its default
 	Items         []Item
 	Tools         []Tool
 	OnText        func(string)      // streamed text, optional

@@ -75,8 +75,12 @@ func (a Anthropic) body(r Request) ([]byte, error) {
 	for _, t := range r.Tools {
 		tools = append(tools, m{"name": t.Name, "description": t.Description, "input_schema": t.Schema})
 	}
-	return json.Marshal(m{"model": r.Model, "max_tokens": r.MaxTokens, "stream": true,
-		"system": []m{{"type": "text", "text": r.System, "cache_control": m{"type": "ephemeral"}}}, "messages": msgs, "tools": tools})
+	body := m{"model": r.Model, "max_tokens": r.MaxTokens, "stream": true,
+		"system": []m{{"type": "text", "text": r.System, "cache_control": m{"type": "ephemeral"}}}, "messages": msgs, "tools": tools}
+	if r.Effort != "" {
+		body["output_config"] = m{"effort": r.Effort}
+	}
+	return json.Marshal(body)
 }
 
 func (a Anthropic) Call(ctx context.Context, r Request) (*Response, error) {
